@@ -89,10 +89,10 @@ After that's happened once, grant the Automation permission by running the
 provisioned copy interactively at a Terminal on the client:
 
 ```sh
-~/.local/bin/lock-guard
+~/.local/bin/lock-guard --dry-run
 ```
 
-When prompted, navigate to System Settings > Privacy & Security > Automation
+`--dry-run` makes the same checks but does not sleep the display. When prompted, navigate to System Settings > Privacy & Security > Automation
 and allow Terminal (or your shell's name) to automate Chrome. Without this
 permission, Meet-tab detection silently skips (the process-list and
 microphone checks still work).
@@ -125,14 +125,41 @@ Expected output for each lock event:
 
 ```text
 2026-04-17T21:20:25Z locked
-2026-04-17T21:20:26Z client=asiago.local    user=andrewrich ssh_exit=0
-2026-04-17T21:20:26Z client=tilsit.local    user=operator   ssh_exit=0
-2026-04-17T21:20:26Z client=mimolette.local user=andrewrich ssh_exit=0
+2026-04-17T21:20:26Z client=tilsit.local user=operator ssh_exit=0 guard="action=sleep process=none mic=0 webrtc=0 meet=no-match pmset_rc=0 assertions_chars=2975"
+2026-04-17T21:20:26Z client=mimolette.local user=andrewrich ssh_exit=0 guard="action=suppress reason=mic-active process=none mic=1 webrtc=1 meet=not-checked pmset_rc=0 assertions_chars=4120"
 ```
 
-`ssh_exit=0` means the client accepted the lock. A non-zero value flags a
-per-host problem (ssh keys, network, or mDNS name) that doesn't block the
-rest of the fan-out.
+`ssh_exit=0` means the SSH call to the client succeeded. A non-zero value
+flags a per-host problem (ssh keys, network, or mDNS name) that doesn't
+block the rest of the fan-out.
+
+`guard="..."` is `lock-guard`'s decision on that client (`guard=none` if it
+printed none). `action=sleep` means the display was put to sleep;
+`action=suppress reason=...` means the lock was skipped. The other fields are
+the raw signals, so a missed meeting can be diagnosed afterwards:
+
+- `process`: the matching meeting app, or `none`.
+- `mic`: `1` if `coreaudiod` holds its input-in-use power assertion.
+- `webrtc`: `1` if any app holds a `WebRTC has active PeerConnections`
+  assertion (Slack huddles and Meet in Chrome hold one). Logged only; it does
+  not suppress the lock.
+- `meet`: `match`, `no-match`, `osascript-failed:<rc>` (for example, no
+  Automation permission), or `not-checked` (an earlier check matched).
+- `pmset_rc`, `assertions_chars`: the exit code and length of the
+  `pmset -g assertions` output. A non-zero code or a length of zero means the
+  mic and WebRTC signals couldn't be read.
+
+To see the decision on a client without sleeping its display, run the
+controller's copy over SSH:
+
+```sh
+ssh <user>@<client> 'bash -s -- --dry-run' <bin/lock-guard
+```
+
+This is safe during a call. Never run the installed
+`~/.local/bin/lock-guard --dry-run` on a client before `lock-fanout` has
+pushed this version there. An older copy ignores the flag and sleeps the
+display.
 
 ## Update
 

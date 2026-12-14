@@ -138,8 +138,22 @@ provision_host() {
   return 0
 }
 
+# Sets global guard to lock-guard's last action= line, minus timestamp, quotes and control chars (#56).
+guard=""
+
+guard_decision() {
+  local out="$1" line last=""
+  while IFS= read -r line; do
+    if [[ "$line" == *action=* ]]; then
+      last="action=${line#*action=}"
+    fi
+  done <<<"$out"
+  last="${last//[^[:print:]]/}"
+  guard="${last//\"/}"
+}
+
 fanout_host() {
-  local host="$1" override user rc=0 host_lower
+  local host="$1" override user rc=0 host_lower guard_out
 
   # Skip the controller itself: it's a no-op round-trip (a local
   # pmset/lock-guard invocation would achieve the same lock this SSH call
@@ -167,11 +181,16 @@ fanout_host() {
     # locally: a non-interactive ssh session's PATH (/usr/bin:/bin:/usr/sbin:
     # /sbin) does not include ~/.local/bin, where provision_host (above) just
     # placed lock-guard on the client — no client-side bin/install needed.
-    "$ssh_cmd" -n -o BatchMode=yes \
+    guard_out="$("$ssh_cmd" -n -o BatchMode=yes \
       -o ConnectTimeout=5 \
       -o StrictHostKeyChecking=accept-new \
-      "$user@$host" "\$HOME/.local/bin/lock-guard" >/dev/null 2>&1 || rc=$?
-    log "client=$host user=$user ssh_exit=$rc"
+      "$user@$host" "\$HOME/.local/bin/lock-guard" 2>/dev/null)" || rc=$?
+    guard_decision "$guard_out"
+    if [[ -n "$guard" ]]; then
+      log "client=$host user=$user ssh_exit=$rc guard=\"$guard\""
+    else
+      log "client=$host user=$user ssh_exit=$rc guard=none"
+    fi
   else
     if [[ "$provision_fail_reason" == "ssh-failed" ]]; then
       log "client=$host user=$user warn=provision-failed reason=$provision_fail_reason ssh_exit=$provision_fail_rc"

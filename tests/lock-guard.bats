@@ -262,3 +262,136 @@ EOF
   [[ "${lines[0]}" == *"reason=process:Slack Huddle"* ]]
   [ ! -s "$PMSET_LOG" ]
 }
+
+# --- Issue #56: the decision line carries the raw signals ---
+
+# pmset stub whose `-g assertions` output is the given file's content.
+make_pmset_stub_assertions_from() {
+  local file="$1"
+  cat >"$STUB_DIR/pmset" <<STUBEOF
+#!/bin/bash
+if [[ "\$1" == "-g" && "\$2" == "assertions" ]]; then
+  cat "$file"
+  exit 0
+fi
+echo "\$*" >>"$PMSET_LOG"
+exit 0
+STUBEOF
+  chmod +x "$STUB_DIR/pmset"
+}
+
+@test "sleep line records each signal's raw result" {
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *" process=none"* ]]
+  [[ "${lines[0]}" == *" mic=0"* ]]
+  [[ "${lines[0]}" == *" webrtc=0"* ]]
+  [[ "${lines[0]}" == *" meet=no-match"* ]]
+  [[ "${lines[0]}" == *" pmset_rc=0"* ]]
+  [[ "${lines[0]}" == *" assertions_chars=0"* ]]
+}
+
+@test "sleep line records an osascript failure and its exit code" {
+  cat >"$STUB_DIR/osascript" <<'STUBEOF'
+#!/bin/bash
+exit 7
+STUBEOF
+  chmod +x "$STUB_DIR/osascript"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *" meet=osascript-failed:7"* ]]
+}
+
+@test "sleep line records a pmset -g assertions failure" {
+  cat >"$STUB_DIR/pmset" <<STUBEOF
+#!/bin/bash
+if [[ "\$1" == "-g" ]]; then
+  exit 3
+fi
+echo "\$*" >>"$PMSET_LOG"
+STUBEOF
+  chmod +x "$STUB_DIR/pmset"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *" pmset_rc=3"* ]]
+  grep -q '^displaysleepnow$' "$PMSET_LOG"
+}
+
+# The Slack huddle assertion from issue #51's `pmset -g log`, in `pmset -g assertions` layout.
+@test "WebRTC assertion is logged but does not suppress on its own" {
+  printf '%s\n' 'Listed by owning process:' \
+    '   pid 896(Slack): [0x0000aaaa00019999] 00:10:00 NoIdleSleepAssertion named: "WebRTC has active PeerConnections"' \
+    >"$TMPDIR/assertions"
+  make_pmset_stub_assertions_from "$TMPDIR/assertions"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *" webrtc=1"* ]]
+  [[ "${lines[0]}" == *" mic=0"* ]]
+  grep -q '^displaysleepnow$' "$PMSET_LOG"
+}
+
+@test "suppress line also records the pmset signals" {
+  make_pgrep_stub_match "zoom.us"
+  make_pmset_stub_mic_active
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *"reason=process:zoom.us"* ]]
+  [[ "${lines[0]}" == *" mic=1"* ]]
+  [[ "${lines[0]}" == *" webrtc=0"* ]]
+  [ ! -s "$PMSET_LOG" ]
+}
+
+@test "decision line never carries tab URLs or assertion names" {
+  make_pmset_stub_mic_active
+  make_osascript_stub_meet_tab
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"meet.google.com"* ]]
+  [[ "$output" != *"com.apple.audio"* ]]
+}
+
+# --- pipefail + grep -q: a match must not be lost when pmset keeps writing ---
+
+# Stub writes the mic line, pauses, then writes again; a closed pipe fails that write and pipefail hid the match.
+@test "mic match survives pmset writing after the matching line" {
+  cat >"$STUB_DIR/pmset" <<STUBEOF
+#!/bin/bash
+if [[ "\$1" == "-g" && "\$2" == "assertions" ]]; then
+  echo '   pid 601(coreaudiod): [0x0006b3c500019811] 00:00:01 PreventUserIdleSystemSleep named: "com.apple.audio.BuiltInMicrophoneDevice.context.preventuseridlesleep"' || exit 1
+  sleep 0.5
+  echo 'Kernel Assertions: 0x4=USB' || exit 1
+  exit 0
+fi
+echo "\$*" >>"$PMSET_LOG"
+exit 0
+STUBEOF
+  chmod +x "$STUB_DIR/pmset"
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=suppress"* ]]
+  [[ "${lines[0]}" == *"reason=mic-active"* ]]
+  [ ! -s "$PMSET_LOG" ]
+}
+
+# --- --dry-run: decide and log, never sleep the display ---
+
+@test "--dry-run logs the decision and does not call displaysleepnow" {
+  run "$SCRIPT" --dry-run
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *" dry_run=1"* ]]
+  [ ! -s "$PMSET_LOG" ]
+}
+
+@test "unknown argument exits non-zero without calling displaysleepnow" {
+  run "$SCRIPT" --bogus
+  [ "$status" -ne 0 ]
+  [ ! -s "$PMSET_LOG" ]
+}

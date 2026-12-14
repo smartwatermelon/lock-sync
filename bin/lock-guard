@@ -22,34 +22,44 @@ guard_processes() {
   fi
 }
 
-# Prints the matching process name on stdout and returns 0 if any known
-# meeting process is running; returns 1 (no output) otherwise. A pgrep
-# failure for an individual name is treated as "not running", never fatal.
+# Sets global process to the first running meeting app; returns 1 if none. A pgrep error counts as not running.
+process="none"
+
 check_process() {
   local name procs
-  # Captured to a variable (not process-substituted) because this function's
-  # own stdout is captured by the caller via $(check_process).
   procs=$(guard_processes)
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     if "$pgrep_cmd" -xq "$name" 2>/dev/null; then
-      printf '%s\n' "$name"
+      process="$name"
       return 0
     fi
   done <<<"$procs"
   return 1
 }
 
-# Returns 0 if coreaudiod currently holds a PreventUserIdleSystemSleep power
-# assertion, which it takes for the exact duration any process has an active
-# audio input stream open. Verified against real mic open/close on Apple
-# Silicon; IOAudioEngine (the previous approach) is a legacy Intel/kext-era
-# IOKit class with zero live instances under the modern Core Audio HAL.
-# pmset failure/unexpected output is treated as "not active", never fatal.
-check_mic_active() {
-  "$pmset_cmd" -g assertions 2>/dev/null \
-    | grep -qi 'coreaudiod.*preventuseridlesleep'
+# Captured, then matched: pmset | grep -q under pipefail can turn a match into a miss. pmset errors leave both at 0.
+pmset_rc=0
+assertions_chars=0
+mic=0
+webrtc=0
+
+read_assertions() {
+  local out
+  out="$("$pmset_cmd" -g assertions 2>/dev/null)" || pmset_rc=$?
+  assertions_chars=${#out}
+  # coreaudiod holds this while any process has an audio input stream open.
+  if grep -qi 'coreaudiod.*preventuseridlesleep' <<<"$out"; then
+    mic=1
+  fi
+  # Slack huddles and Meet in Chrome hold this (#51). Logged only; it does not suppress.
+  if grep -qi 'WebRTC has active PeerConnections' <<<"$out"; then
+    webrtc=1
+  fi
 }
+
+# Set by check_meet_tab_open: match, no-match or osascript-failed:<rc>. URLs are never logged.
+meet="not-checked"
 
 # Returns 0 if any open Chrome tab's URL matches an active Meet room
 # (meet.google.com/xxx-yyyy-zzz), as opposed to the bare landing page.
@@ -57,7 +67,7 @@ check_mic_active() {
 # not running) is treated as "no match", never fatal — see design doc's
 # "macOS Automation permission" section.
 check_meet_tab_open() {
-  local urls
+  local urls rc=0
   urls="$("$osascript_cmd" -e '
     with timeout of 3 seconds
       tell application "Google Chrome"
@@ -70,26 +80,58 @@ check_meet_tab_open() {
         return theURLs
       end tell
     end timeout
-  ' 2>/dev/null)" || return 1
-  [[ "$urls" =~ https://meet\.google\.com/[a-zA-Z0-9]{3}-[a-zA-Z0-9]{4}-[a-zA-Z0-9]{3} ]]
-}
-
-main() {
-  local match
-  if match="$(check_process)"; then
-    log "action=suppress reason=process:$match"
+  ' 2>/dev/null)" || rc=$?
+  if ((rc != 0)); then
+    meet="osascript-failed:$rc"
+    return 1
+  fi
+  if [[ "$urls" =~ https://meet\.google\.com/[a-zA-Z0-9]{3}-[a-zA-Z0-9]{4}-[a-zA-Z0-9]{3} ]]; then
+    meet="match"
     return 0
   fi
-  if check_mic_active; then
-    log "action=suppress reason=mic-active"
+  meet="no-match"
+  return 1
+}
+
+# One line: the decision plus each raw signal, so a missed detection can be diagnosed (#56).
+log_decision() {
+  local line
+  line="$1 process=$process mic=$mic webrtc=$webrtc meet=$meet pmset_rc=$pmset_rc assertions_chars=$assertions_chars"
+  if ((dry_run)); then
+    line="$line dry_run=1"
+  fi
+  log "$line"
+}
+
+dry_run=0
+
+main() {
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry_run=1 ;;
+    *)
+      printf 'lock-guard: unknown argument: %s (usage: lock-guard [--dry-run])\n' "$1" >&2
+      return 2
+      ;;
+  esac
+
+  read_assertions
+  if check_process; then
+    log_decision "action=suppress reason=process:$process"
+    return 0
+  fi
+  if ((mic)); then
+    log_decision "action=suppress reason=mic-active"
     return 0
   fi
   if check_meet_tab_open; then
-    log "action=suppress reason=meet-tab-open"
+    log_decision "action=suppress reason=meet-tab-open"
     return 0
   fi
-  "$pmset_cmd" displaysleepnow >/dev/null 2>&1 || true
-  log "action=sleep"
+  if ((!dry_run)); then
+    "$pmset_cmd" displaysleepnow >/dev/null 2>&1 || true
+  fi
+  log_decision "action=sleep"
 }
 
 main "$@"

@@ -108,6 +108,9 @@ fi
 if [[ -n "${STUB_SSH_CHECKSUM_EXIT_HOST:-}" && "$target" == *"$STUB_SSH_CHECKSUM_EXIT_HOST"* && "$remote_cmd" == *shasum* ]]; then
   exit "${STUB_SSH_CHECKSUM_EXIT:-0}"
 fi
+if [[ -n "${STUB_SSH_GUARD_OUTPUT:-}" && "$remote_cmd" == '$HOME/.local/bin/lock-guard' ]]; then
+  printf '%b' "$STUB_SSH_GUARD_OUTPUT"
+fi
 exit 0
 STUBEOF
   chmod +x "$STUB_DIR/ssh"
@@ -282,7 +285,7 @@ EOF
 
   run "$SCRIPT"
   [ "$status" -eq 0 ]
-  grep -q 'CMD=\$HOME/.local/bin/lock-guard' "$SSH_LOG"
+  grep -q "CMD=\\\$HOME/.local/bin/lock-guard" "$SSH_LOG"
 }
 
 @test "provisioning: checksum mismatch pushes lock-guard content and chmods it" {
@@ -377,7 +380,7 @@ EOF
   [[ "${lines[0]}" == *"client=asiago.local"* ]]
   [[ "${lines[0]}" == *"warn=provision-failed"* ]]
 
-  run grep -q 'CMD=.*\$HOME/.local/bin/lock-guard' "$SSH_LOG"
+  run grep -q "CMD=.*\\\$HOME/.local/bin/lock-guard" "$SSH_LOG"
   [ "$status" -ne 0 ]
 }
 
@@ -416,7 +419,7 @@ EOF
 
   run "$SCRIPT"
   [ "$status" -eq 0 ]
-  grep -q 'TARGET=.*asiago.local CMD=.*\$HOME/.local/bin/lock-guard' "$SSH_LOG"
+  grep -q "TARGET=.*asiago.local CMD=.*\\\$HOME/.local/bin/lock-guard" "$SSH_LOG"
   [[ "${lines[0]}" == *"client=asiago.local"* ]]
   [[ "${lines[0]}" == *"ssh_exit=0"* ]]
 }
@@ -525,4 +528,48 @@ mimolette.local"
   # is no real ssh exit code to report here (distinct from the fallback
   # pmset line immediately after, which does have its own ssh_exit=).
   [[ "${lines[0]}" != *"ssh_exit="* ]]
+}
+
+# --- Issue #56: lock-guard's decision lands in the controller's log ---
+
+@test "guard decision: lock-guard's action line is appended to the client log line" {
+  make_list_clients_stub "asiago.local"
+  local_sha=$(shasum -a 256 "$BATS_TEST_DIRNAME/../bin/lock-guard" | awk '{print $1}')
+  export STUB_SSH_CHECKSUM_ALL_MATCH="$local_sha"
+  export STUB_SSH_GUARD_OUTPUT='2026-12-14T20:00:00Z action=suppress reason=process:Microsoft Teams process=Microsoft Teams mic=0\n'
+  make_ssh_stub
+
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *"client=asiago.local"* ]]
+  [[ "${lines[0]}" == *"ssh_exit=0"* ]]
+  [[ "${lines[0]}" == *'guard="action=suppress reason=process:Microsoft Teams process=Microsoft Teams mic=0"' ]]
+}
+
+@test "guard decision: only the last action line is kept, stray output and control characters dropped" {
+  make_list_clients_stub "asiago.local"
+  local_sha=$(shasum -a 256 "$BATS_TEST_DIRNAME/../bin/lock-guard" | awk '{print $1}')
+  export STUB_SSH_CHECKSUM_ALL_MATCH="$local_sha"
+  export STUB_SSH_GUARD_OUTPUT='motd banner\nT action=old\nT action=sleep mic=0 "q"\033[31m\n'
+  make_ssh_stub
+
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *'guard="action=sleep mic=0 q[31m"' ]]
+  [[ "${lines[0]}" != *"motd"* ]]
+  [[ "${lines[0]}" != *"action=old"* ]]
+}
+
+@test "guard decision: no action line logs guard=none" {
+  make_list_clients_stub "asiago.local"
+  local_sha=$(shasum -a 256 "$BATS_TEST_DIRNAME/../bin/lock-guard" | awk '{print $1}')
+  export STUB_SSH_CHECKSUM_ALL_MATCH="$local_sha"
+  make_ssh_stub
+
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 1 ]
+  [[ "${lines[0]}" == *"ssh_exit=0 guard=none" ]]
 }

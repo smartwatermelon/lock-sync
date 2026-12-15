@@ -322,17 +322,67 @@ STUBEOF
 }
 
 # The Slack huddle assertion from issue #51's `pmset -g log`, in `pmset -g assertions` layout.
-@test "WebRTC assertion is logged but does not suppress on its own" {
+make_webrtc_assertions() {
   printf '%s\n' 'Listed by owning process:' \
+    '   pid 896(Slack): [0x0000aaaa00019999] 00:10:00 NoIdleSleepAssertion named: "WebRTC has active PeerConnections"' \
+    >"$TMPDIR/assertions"
+  make_pmset_stub_assertions_from "$TMPDIR/assertions"
+}
+
+# osascript stub that records any call, so a test can prove it never ran.
+make_osascript_stub_recording() {
+  cat >"$STUB_DIR/osascript" <<STUBEOF
+#!/bin/bash
+echo called >>"$TMPDIR/osascript.log"
+exit 0
+STUBEOF
+  chmod +x "$STUB_DIR/osascript"
+}
+
+@test "WebRTC assertion alone suppresses without sleeping or asking osascript" {
+  make_webrtc_assertions
+  make_osascript_stub_recording
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=suppress reason=webrtc-active"* ]]
+  [[ "${lines[0]}" == *" webrtc=1"* ]]
+  [[ "${lines[0]}" == *" mic=0"* ]]
+  [[ "${lines[0]}" == *" meet=not-checked"* ]]
+  [ ! -s "$PMSET_LOG" ]
+  [ ! -e "$TMPDIR/osascript.log" ]
+}
+
+@test "WebRTC assertion alone with --dry-run suppresses and records dry_run=1" {
+  make_webrtc_assertions
+  make_osascript_stub_recording
+  run "$SCRIPT" --dry-run
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=suppress reason=webrtc-active"* ]]
+  [[ "${lines[0]}" == *" dry_run=1"* ]]
+  [ ! -s "$PMSET_LOG" ]
+  [ ! -e "$TMPDIR/osascript.log" ]
+}
+
+@test "mic and WebRTC both present: reason stays mic-active" {
+  printf '%s\n' 'Listed by owning process:' \
+    '   pid 601(coreaudiod): [0x0006b3c500019811] 00:00:01 PreventUserIdleSystemSleep named: "com.apple.audio.BuiltInMicrophoneDevice.context.preventuseridlesleep"' \
     '   pid 896(Slack): [0x0000aaaa00019999] 00:10:00 NoIdleSleepAssertion named: "WebRTC has active PeerConnections"' \
     >"$TMPDIR/assertions"
   make_pmset_stub_assertions_from "$TMPDIR/assertions"
   run "$SCRIPT"
   [ "$status" -eq 0 ]
-  [[ "${lines[0]}" == *"action=sleep"* ]]
+  [[ "${lines[0]}" == *"action=suppress reason=mic-active"* ]]
+  [[ "${lines[0]}" == *" mic=1"* ]]
   [[ "${lines[0]}" == *" webrtc=1"* ]]
-  [[ "${lines[0]}" == *" mic=0"* ]]
-  grep -q '^displaysleepnow$' "$PMSET_LOG"
+}
+
+@test "guarded process and WebRTC both present: reason stays process" {
+  make_pgrep_stub_match "zoom.us"
+  make_webrtc_assertions
+  run "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "${lines[0]}" == *"action=suppress reason=process:zoom.us"* ]]
+  [[ "${lines[0]}" == *" webrtc=1"* ]]
 }
 
 @test "suppress line also records the pmset signals" {

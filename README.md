@@ -141,8 +141,9 @@ the raw signals, so a missed meeting can be diagnosed afterwards:
 - `process`: the matching meeting app, or `none`.
 - `mic`: `1` if `coreaudiod` holds its input-in-use power assertion.
 - `webrtc`: `1` if any app holds a `WebRTC has active PeerConnections`
-  assertion (Slack huddles and Meet in Chrome hold one). Logged only; it does
-  not suppress the lock.
+  assertion. Slack huddles and Meet in Chrome hold one. It suppresses the lock
+  (`reason=webrtc-active`). Accepted risk: a tab with an open WebRTC connection
+  and no call also blocks the lock, until the tab closes.
 - `meet`: `match`, `no-match`, `osascript-failed:<rc>` (for example, no
   Automation permission), or `not-checked` (an earlier check matched).
 - `pmset_rc`, `assertions_chars`: the exit code and length of the

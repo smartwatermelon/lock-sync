@@ -52,7 +52,7 @@ read_assertions() {
   if grep -qi 'coreaudiod.*preventuseridlesleep' <<<"$out"; then
     mic=1
   fi
-  # Slack huddles and Meet in Chrome hold this (#51). Logged only; it does not suppress.
+  # Slack huddles and Meet in Chrome hold this (#51). It suppresses; a tab with an idle connection also blocks the lock.
   if grep -qi 'WebRTC has active PeerConnections' <<<"$out"; then
     webrtc=1
   fi
@@ -122,6 +122,10 @@ main() {
   fi
   if ((mic)); then
     log_decision "action=suppress reason=mic-active"
+    return 0
+  fi
+  if ((webrtc)); then
+    log_decision "action=suppress reason=webrtc-active"
     return 0
   fi
   if check_meet_tab_open; then

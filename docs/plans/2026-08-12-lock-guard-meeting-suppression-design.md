@@ -65,6 +65,11 @@ call `pmset displaysleepnow` or skip it and log why.
    one signal that catches a *muted* all-hands, where the mic check (#2)
    would otherwise miss it.
 
+**Update 2026-12-15:** a fourth signal now suppresses, checked after the mic
+and before the Meet tab: a `WebRTC has active PeerConnections` power assertion
+(`reason=webrtc-active`). Accepted risk: a browser tab that keeps a WebRTC
+connection open with no call blocks the fanned-out lock until the tab closes.
+
 Each signal is checked independently; the first match wins and is logged by
 name so the log line says *why* a lock was skipped
 (`reason=process:zoom.us`, `reason=mic-active`, `reason=meet-tab-open`). If
